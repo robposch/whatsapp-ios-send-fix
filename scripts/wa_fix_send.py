@@ -66,19 +66,43 @@ def quick_check_ok(path):
         con.close()
 
 
+def require_sqlite3_cli():
+    """Return the path to the `sqlite3` command-line tool, or exit with guidance.
+
+    The repair relies on `sqlite3 .recover`, a shell-only dot command. Python
+    ships the sqlite3 *module* but not the CLI, so on Windows especially the
+    executable is often missing from PATH — which otherwise surfaces as a
+    cryptic FileNotFoundError / WinError 2 deep inside subprocess.
+    """
+    exe = shutil.which("sqlite3") or shutil.which("sqlite3.exe")
+    if not exe:
+        sys.exit(
+            "This repair needs the SQLite command-line tool ('sqlite3'), which was\n"
+            "not found on your PATH. (Python includes the sqlite3 module but not the\n"
+            "command-line program.)\n\n"
+            "  Windows: run  winget install SQLite.SQLite   — or download\n"
+            "           'sqlite-tools' from https://sqlite.org/download.html, unzip,\n"
+            "           and add the folder containing sqlite3.exe to your PATH.\n"
+            "  macOS:   preinstalled; if missing, run  brew install sqlite\n"
+            "  Linux:   sudo apt install sqlite3   (or your distro's equivalent)\n\n"
+            "Then open a new terminal and re-run this script.")
+    return exe
+
+
 def sqlite_recover(src_bytes, out_path):
     """Salvage a (possibly malformed) sqlite db into a clean file via .recover."""
+    sqlite3_cli = require_sqlite3_cli()
     with tempfile.NamedTemporaryFile(suffix=".sqlite", delete=False) as tf:
         tf.write(src_bytes)
         src_path = tf.name
     try:
-        rec = subprocess.run(["sqlite3", src_path, ".recover"],
+        rec = subprocess.run([sqlite3_cli, src_path, ".recover"],
                              capture_output=True, text=True)
         if not rec.stdout.strip():
             raise RuntimeError(f".recover produced no output: {rec.stderr[:200]}")
         if os.path.exists(out_path):
             os.remove(out_path)
-        subprocess.run(["sqlite3", out_path], input=rec.stdout, text=True, check=True)
+        subprocess.run([sqlite3_cli, out_path], input=rec.stdout, text=True, check=True)
     finally:
         os.remove(src_path)
     if not quick_check_ok(out_path):
@@ -100,6 +124,28 @@ def pkcs7(d, bs=16):
 def aes_cbc_encrypt(plaintext, key):
     from Crypto.Cipher import AES
     return AES.new(key, AES.MODE_CBC, iv=b"\x00" * 16).encrypt(pkcs7(plaintext))
+
+
+def aes_cbc_decrypt_tolerant(ciphertext, key):
+    """Decrypt an iOS backup file (AES-256-CBC, IV=0) without asserting its size.
+
+    iphone_backup_decrypt.extract_file_as_bytes raises AssertionError when the
+    decrypted length doesn't match the size recorded in Manifest.db. For the very
+    file this tool repairs that mismatch is *expected*: a corrupt/truncated infra
+    DB decrypts to fewer bytes than the manifest claims. We want those salvageable
+    bytes to feed into `.recover`, so we decrypt here and tolerate the mismatch.
+    """
+    from Crypto.Cipher import AES
+    if len(ciphertext) % 16:  # truncated mid-block — drop the ragged tail
+        ciphertext = ciphertext[: len(ciphertext) - (len(ciphertext) % 16)]
+    data = AES.new(key, AES.MODE_CBC, iv=b"\x00" * 16).decrypt(ciphertext)
+    # Strip PKCS7 padding only when the final block is genuinely padded; a
+    # truncated file's tail won't validate, so we keep every decrypted byte.
+    if data:
+        n = data[-1]
+        if 1 <= n <= 16 and n <= len(data) and data[-n:] == bytes([n]) * n:
+            data = data[:-n]
+    return data
 
 
 def snapshot(paths, backup_dir):
@@ -169,8 +215,17 @@ def fix_encrypted(backup_dir, apply):
     fid, file_bplist = res
     fp = utils.FilePlist(file_bplist)
     inner_key = bk._keybag.unwrapKeyForClass(fp.protection_class, fp.encryption_key)
-    malformed = bk.extract_file_as_bytes(INFRA_RELPATH, domain_like=DOMAIN_LIKE)
+    # Decrypt the infra DB ourselves rather than via extract_file_as_bytes: that
+    # helper asserts the decrypted size matches Manifest.db, but a corrupt infra
+    # DB decrypts *short* — exactly the case we're here to repair. See
+    # aes_cbc_decrypt_tolerant.
+    blob_path = os.path.join(backup_dir, fid[:2], fid)
+    malformed = aes_cbc_decrypt_tolerant(open(blob_path, "rb").read(), inner_key)
     print(f"  infra fileID {fid}  (plaintext {len(malformed):,} bytes)")
+    if len(malformed) != fp.filesize:
+        print(f"  note: decrypted {len(malformed):,} bytes but Manifest.db records "
+              f"{fp.filesize:,} — the infra DB is truncated/corrupt (that's the bug); "
+              "continuing to .recover.")
 
     tmp_mal = os.path.join(tempfile.gettempdir(), "wa_infra_malformed.sqlite")
     open(tmp_mal, "wb").write(malformed)
@@ -185,7 +240,7 @@ def fix_encrypted(backup_dir, apply):
         print("  [dry run] would re-encrypt the file + Manifest.db. Re-run with --apply.")
         return
 
-    blob = os.path.join(backup_dir, fid[:2], fid)
+    blob = blob_path
     mdb = os.path.join(backup_dir, "Manifest.db")
     snap = snapshot([blob, mdb], backup_dir)
     print(f"  snapshot saved: {snap}")
@@ -225,6 +280,7 @@ def main():
         sys.exit(f"Not a backup directory: {backup_dir}")
     enc = is_encrypted(backup_dir)
     print(f"Backup: {backup_dir}\nEncrypted: {enc}\nMode: {'APPLY' if args.apply else 'dry run'}\n")
+    require_sqlite3_cli()  # fail fast with guidance before any password prompt
     (fix_encrypted if enc else fix_unencrypted)(backup_dir, args.apply)
     if args.apply:
         print("\nNext: restore this backup to the iPhone (Finder > Restore Backup), Find My off.\n"

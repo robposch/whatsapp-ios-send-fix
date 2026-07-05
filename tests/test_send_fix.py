@@ -9,6 +9,13 @@ Guards two behaviours that previously broke on severely-corrupt databases:
 Plus a privacy gate: the synthetic fixtures (and their .recover output) must
 contain no JIDs / phone numbers.
 
+Also guards the two follow-up fixes:
+  * wa_fix_send.require_sqlite3_cli must exit with install guidance when the
+    `sqlite3` CLI is absent (issue #2: WinError 2 on Windows), not crash.
+  * wa_fix_send.aes_cbc_decrypt_tolerant must decrypt a truncated/corrupt infra
+    DB without asserting on the size mismatch (issue #3: AssertionError from
+    iphone_backup_decrypt), so recovery can proceed.
+
 Run:  python3 -m unittest discover tests
 """
 import importlib.util
@@ -18,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -81,6 +89,50 @@ class InfraFixtureTests(unittest.TestCase):
             data = f.read()
         wa_fix.sqlite_recover(data, out)  # raises on failure
         self.assertTrue(wa_fix.quick_check_ok(out))
+
+
+class Sqlite3CliMissingTests(unittest.TestCase):
+    """Issue #2: a missing `sqlite3` CLI must give guidance, not WinError 2."""
+
+    def test_require_sqlite3_cli_exits_cleanly_when_missing(self):
+        with mock.patch.object(wa_fix.shutil, "which", return_value=None):
+            with self.assertRaises(SystemExit) as ctx:
+                wa_fix.require_sqlite3_cli()
+        msg = str(ctx.exception)
+        self.assertIn("sqlite3", msg)
+        self.assertIn("PATH", msg)
+
+    def test_require_sqlite3_cli_returns_path_when_present(self):
+        with mock.patch.object(wa_fix.shutil, "which",
+                               side_effect=lambda n: "/usr/bin/sqlite3" if n == "sqlite3" else None):
+            self.assertEqual(wa_fix.require_sqlite3_cli(), "/usr/bin/sqlite3")
+
+
+class TolerantDecryptTests(unittest.TestCase):
+    """Issue #3: decrypt the infra DB without asserting size, so a truncated /
+    corrupt file reaches .recover instead of raising AssertionError."""
+
+    KEY = bytes(range(32))  # deterministic AES-256 key
+
+    def test_roundtrip_matches_plaintext(self):
+        data = b"SQLite format 3\x00" + b"payload-bytes" * 40
+        ct = wa_fix.aes_cbc_encrypt(data, self.KEY)
+        self.assertEqual(wa_fix.aes_cbc_decrypt_tolerant(ct, self.KEY), data)
+
+    def test_truncated_ciphertext_does_not_raise_and_keeps_prefix(self):
+        data = b"SQLite format 3\x00" + b"A" * 512
+        ct = wa_fix.aes_cbc_encrypt(data, self.KEY)
+        truncated = ct[:-16]  # drop the final (padded) block -> size mismatch
+        # Must not raise; must return the salvageable leading plaintext.
+        out = wa_fix.aes_cbc_decrypt_tolerant(truncated, self.KEY)
+        self.assertTrue(data.startswith(out))
+        self.assertGreater(len(out), 0)
+
+    def test_ragged_non_block_length_is_tolerated(self):
+        data = b"SQLite format 3\x00" + b"B" * 300
+        ct = wa_fix.aes_cbc_encrypt(data, self.KEY)
+        out = wa_fix.aes_cbc_decrypt_tolerant(ct[:-5], self.KEY)  # not a /16 length
+        self.assertTrue(data.startswith(out))
 
 
 if __name__ == "__main__":

@@ -36,6 +36,12 @@ If that matches, run the diagnostic below.
 ## Requirements
 
 - macOS (or any machine with your iOS backup), Python 3, and the `sqlite3` CLI.
+  - The repair step (`wa_fix_send.py`) shells out to the `sqlite3` command-line
+    tool. Python bundles the sqlite3 *module* but not the CLI, so on **Windows**
+    you usually need to install it: `winget install SQLite.SQLite`, or download
+    the "sqlite-tools" bundle from <https://sqlite.org/download.html> and add the
+    folder containing `sqlite3.exe` to your `PATH`. macOS ships it; on Linux use
+    `sudo apt install sqlite3`. (`wa_send_diagnose.py` doesn't need the CLI.)
 - For **encrypted** backups (recommended): `pip install iphone_backup_decrypt pycryptodome`
 - An iOS device backup made by Finder/iTunes (encrypted strongly preferred — see below).
 
