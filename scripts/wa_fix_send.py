@@ -172,7 +172,8 @@ def fix_unencrypted(backup_dir, apply):
     blob = os.path.join(backup_dir, fid[:2], fid)
     malformed = open(blob, "rb").read()
     if quick_check_ok(blob):
-        sys.exit("MessagingInfraDatabase is already OK — nothing to fix (maybe not this bug).")
+        print("MessagingInfraDatabase is already OK — nothing to fix (maybe not this bug).")
+        return
     print(f"  malformed infra DB: {blob}  ({len(malformed):,} bytes)")
 
     fixed_path = os.path.join(tempfile.gettempdir(), "wa_infra_fixed.sqlite")
@@ -224,13 +225,14 @@ def fix_encrypted(backup_dir, apply):
     print(f"  infra fileID {fid}  (plaintext {len(malformed):,} bytes)")
     if len(malformed) != fp.filesize:
         print(f"  note: decrypted {len(malformed):,} bytes but Manifest.db records "
-              f"{fp.filesize:,} — the infra DB is truncated/corrupt (that's the bug); "
-              "continuing to .recover.")
+              f"{fp.filesize:,}. Healthy backups often carry stale Manifest sizes, "
+              "so this alone is not proof of corruption — the integrity check below decides.")
 
     tmp_mal = os.path.join(tempfile.gettempdir(), "wa_infra_malformed.sqlite")
     open(tmp_mal, "wb").write(malformed)
     if quick_check_ok(tmp_mal):
-        sys.exit("MessagingInfraDatabase is already OK — nothing to fix (maybe not this bug).")
+        print("MessagingInfraDatabase is already OK — nothing to fix (maybe not this bug).")
+        return
     fixed_path = os.path.join(tempfile.gettempdir(), "wa_infra_fixed.sqlite")
     sqlite_recover(malformed, fixed_path)
     fixed = open(fixed_path, "rb").read()

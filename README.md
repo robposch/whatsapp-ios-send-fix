@@ -47,6 +47,38 @@ If that matches, run the diagnostic below.
 
 ---
 
+## Before you back up: turn OFF WhatsApp's end-to-end encrypted backup
+
+WhatsApp has its own optional **end-to-end encrypted backup** (WhatsApp →
+Settings → Chats → Chat Backup → End-to-end encrypted backup). While it is
+**on**, WhatsApp **excludes your chat history from iOS device backups
+entirely**: `ChatStorage.sqlite`, contacts, chat search, and media are simply
+not in the Finder/iTunes (or iCloud device) backup. They are not "in there but
+locked" — they are absent. Only WhatsApp's own iCloud chat backup (protected by
+the 64-digit key / password) still has them.
+
+For this repair that means:
+
+- The **diagnosis still works** — `MessagingInfraDatabase.sqlite` is *not*
+  covered by the E2E exclusion and stays in the device backup.
+- But **restoring** such a device backup gives you a WhatsApp **without local
+  chat history**. Your history would have to come from WhatsApp's own E2E
+  iCloud chat backup — which, per Step 4 below, may carry the corruption right
+  back onto the phone.
+
+So **before making the device backup you intend to fix and restore**:
+
+1. WhatsApp → Settings → Chats → Chat Backup → **turn OFF** end-to-end
+   encrypted backup.
+2. Make a fresh **encrypted** Finder backup.
+3. Run the diagnose script and confirm `ChatStorage.sqlite` appears in the
+   table (that proves your history is really in the backup).
+4. After the repair and restore are done, turn E2E encrypted backup back on if
+   you want it — and refresh the iCloud chat backup from the healthy phone
+   (Step 4).
+
+---
+
 ## Step 1 — Diagnose
 
 ```bash
@@ -66,6 +98,15 @@ ChatStorage.sqlite                                  ok
 "unknown tokenizer" note. That's **not** corruption; WhatsApp uses custom
 full-text-search tokenizers that plain `sqlite3` can't load. The script labels
 them accordingly.)
+
+You may also see `WARN: decrypted X bytes ... expected Y bytes` lines. Those
+come from comparing the decrypted size against the size recorded in
+`Manifest.db`, which is often stale even in perfectly healthy backups. Only the
+`quick_check` verdict in the status column counts.
+
+If `ChatStorage.sqlite` (and `ContactsV2.sqlite`, media, chat search) is
+**missing from the table entirely**, your backup was made with WhatsApp's
+**end-to-end encrypted backup** turned on — see the warning below.
 
 ---
 

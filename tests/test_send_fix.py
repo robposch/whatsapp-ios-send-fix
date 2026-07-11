@@ -15,12 +15,15 @@ Also guards the two follow-up fixes:
   * wa_fix_send.aes_cbc_decrypt_tolerant must decrypt a truncated/corrupt infra
     DB without asserting on the size mismatch (issue #3: AssertionError from
     iphone_backup_decrypt), so recovery can proceed.
+  * a healthy backup must make wa_fix_send report "nothing to fix" and exit 0,
+    not exit 1 via sys.exit — a clean bill of health is not a failure.
 
 Run:  python3 -m unittest discover tests
 """
 import importlib.util
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -89,6 +92,29 @@ class InfraFixtureTests(unittest.TestCase):
             data = f.read()
         wa_fix.sqlite_recover(data, out)  # raises on failure
         self.assertTrue(wa_fix.quick_check_ok(out))
+
+
+class HealthyBackupTests(unittest.TestCase):
+    """A healthy backup must return cleanly (exit 0), not sys.exit(1)."""
+
+    def test_fix_unencrypted_returns_cleanly_when_already_ok(self):
+        tmp = tempfile.mkdtemp(prefix="wa_healthy_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        fid = "ab" * 20
+        os.makedirs(os.path.join(tmp, fid[:2]))
+        build_fixture.build_valid(os.path.join(tmp, fid[:2], fid))
+        con = sqlite3.connect(os.path.join(tmp, "Manifest.db"))
+        con.execute("CREATE TABLE Files "
+                    "(fileID TEXT, domain TEXT, relativePath TEXT, flags INTEGER, file BLOB)")
+        con.execute("INSERT INTO Files VALUES (?,?,?,?,?)",
+                    (fid, "AppDomainGroup-group.net.whatsapp.WhatsApp.shared",
+                     wa_fix.INFRA_RELPATH, 1, b""))
+        con.commit()
+        con.close()
+        try:
+            wa_fix.fix_unencrypted(tmp, apply=False)  # must not raise SystemExit
+        except SystemExit as e:
+            self.fail(f"healthy backup exited with SystemExit({e.code})")
 
 
 class Sqlite3CliMissingTests(unittest.TestCase):
